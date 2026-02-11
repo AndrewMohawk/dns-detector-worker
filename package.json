@@ -1,0 +1,23 @@
+{
+  "name": "dns-detector-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:raw": "wrangler deploy",
+    "db:migrate": "node scripts/d1-migrate.mjs --local",
+    "db:migrate:remote": "node scripts/d1-migrate.mjs --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "npx -p node@20 node ./node_modules/tsx/dist/cli.mjs --test tests/*.test.ts",
+    "lint": "npm run typecheck && node --check scripts/deploy.mjs && node --check scripts/d1-migrate.mjs",
+    "build": "npm run typecheck"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260204.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.45.0"
+  }
+}

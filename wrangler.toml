@@ -1,0 +1,17 @@
+name = "dns-detector"
+main = "src/index.ts"
+compatibility_date = "2026-02-10"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dns_detector_0uab38"
+database_id = "e36adeea-fa6b-4a24-80b9-498c0176fb86"
+
+[vars]
+AUTH_COOKIE_NAME = "dnsdetector_session"
+SESSION_TTL_HOURS = "168"
+RECURSIVE_DOH_URL = "https://cloudflare-dns.com/dns-query"
+CHECK_RECORD_TYPES = "ANY"
