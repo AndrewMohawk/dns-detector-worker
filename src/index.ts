@@ -77,7 +77,10 @@ function parseSnapshot(value: string | null): DomainSnapshot | null {
   }
 }
 
-async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promise<{ changed: boolean; warningCount: number; error?: string }> {
+async function monitorSingleDomain(
+  env: Env,
+  domainConfig: DomainConfig
+): Promise<{ changed: boolean; warningCount: number; warnings: string[]; error?: string }> {
   const previousSnapshot = parseSnapshot(domainConfig.last_snapshot_json);
 
   try {
@@ -99,7 +102,7 @@ async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promis
         changed: false
       });
 
-      return { changed: false, warningCount: warnings.length };
+      return { changed: false, warningCount: warnings.length, warnings };
     }
 
     const previousSchemaVersion = previousSnapshot.schemaVersion || 1;
@@ -113,7 +116,7 @@ async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promis
         changed: false
       });
 
-      return { changed: false, warningCount: warnings.length };
+      return { changed: false, warningCount: warnings.length, warnings };
     }
 
     const previousCanonical = hashSnapshot(previousSnapshot);
@@ -128,7 +131,7 @@ async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promis
         changed: false
       });
 
-      return { changed: false, warningCount: warnings.length };
+      return { changed: false, warningCount: warnings.length, warnings };
     }
 
     const diff = diffSnapshots(previousSnapshot, snapshot);
@@ -163,7 +166,7 @@ async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promis
 
     await dispatchAlerts(env, domainConfig, alertPayload);
 
-    return { changed: true, warningCount: warnings.length };
+    return { changed: true, warningCount: warnings.length, warnings };
   } catch (error) {
     const message = String(error);
 
@@ -184,8 +187,36 @@ async function monitorSingleDomain(env: Env, domainConfig: DomainConfig): Promis
       error: message
     });
 
-    return { changed: false, warningCount: 0, error: message };
+    return { changed: false, warningCount: 0, warnings: [], error: message };
   }
+}
+
+function summarizeWarningsForFlash(warnings: string[]): string {
+  if (warnings.length === 0) {
+    return "";
+  }
+
+  const compact = warnings.map((warning) => warning.replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (compact.length === 0) {
+    return "";
+  }
+
+  const maxChars = 240;
+  let summary = compact[0];
+  if (summary.length > maxChars) {
+    return `${summary.slice(0, maxChars - 1)}...`;
+  }
+
+  for (let i = 1; i < compact.length; i += 1) {
+    const candidate = `${summary} | ${compact[i]}`;
+    if (candidate.length > maxChars) {
+      summary = `${summary} (+${compact.length - i} more)`;
+      break;
+    }
+    summary = candidate;
+  }
+
+  return summary;
 }
 
 async function runAllMonitors(env: Env): Promise<void> {
@@ -409,8 +440,15 @@ async function handleManualCheck(request: Request, env: Env, domainId: number): 
   }
 
   const status = result.changed ? "changes detected" : "no changes";
-  const warningSuffix = result.warningCount > 0 ? `, warnings: ${result.warningCount}` : "";
-  return redirect("/", { message: `Checked ${domain.domain}: ${status}${warningSuffix}` });
+  if (result.warningCount === 0) {
+    return redirect("/", { message: `Checked ${domain.domain}: ${status}` });
+  }
+
+  const warningSummary = summarizeWarningsForFlash(result.warnings);
+  const warningText = warningSummary
+    ? `warnings: ${result.warningCount}. ${warningSummary}`
+    : `warnings: ${result.warningCount}`;
+  return redirect("/", { message: `Checked ${domain.domain}: ${status}, ${warningText}` });
 }
 
 async function handleUpdateSettings(request: Request, env: Env): Promise<Response> {
