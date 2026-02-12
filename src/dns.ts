@@ -24,11 +24,66 @@ interface TcpSocket {
   close: () => void;
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  const timeout = new Promise<T>((_, reject) => {
-    setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string, onTimeout?: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      try {
+        onTimeout?.();
+      } catch {
+        // Ignore cleanup errors; prefer surfacing the timeout.
+      }
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
   });
-  return Promise.race([promise, timeout]);
+}
+
+function toPositiveInt(value: string | undefined, fallback: number): number {
+  if (!value) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function shuffled<T>(items: T[]): T[] {
+  const out = items.slice();
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const rand = crypto.getRandomValues(new Uint32Array(1))[0];
+    const j = rand % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
 }
 
 function readPacketId(packet: Uint8Array): number {
@@ -39,7 +94,11 @@ function readPacketId(packet: Uint8Array): number {
   return view.getUint16(0);
 }
 
-async function queryDnsOverTcpBatch(serverIp: string, domain: string, types: string[]): Promise<Record<string, string[]>> {
+async function queryDnsOverTcpBatch(env: Env, serverIp: string, domain: string, types: string[]): Promise<Record<string, string[]>> {
+  const perQueryTimeoutMs = toPositiveInt(env.AUTHORITATIVE_PER_QUERY_TIMEOUT_MS, 4000);
+  const baseDelayMs = toPositiveInt(env.AUTHORITATIVE_QUERY_DELAY_MS, 50);
+  const jitterMs = Math.floor(baseDelayMs / 2);
+
   const socket: TcpSocket = connect({
     hostname: serverIp,
     port: 53
@@ -50,13 +109,19 @@ async function queryDnsOverTcpBatch(serverIp: string, domain: string, types: str
 
   try {
     const records: Record<string, string[]> = {};
-    for (const type of types) {
+    for (let i = 0; i < types.length; i += 1) {
+      const type = types[i];
       const typeCode = getTypeCode(type);
       const queryId = crypto.getRandomValues(new Uint16Array(1))[0];
       const dnsPayload = buildDnsQuery(domain, typeCode, queryId, { recursionDesired: false });
 
       await writer.write(frameDnsTcpPayload(dnsPayload));
-      const response = await reader.readFrame();
+      const response = await withTimeout(
+        reader.readFrame(),
+        perQueryTimeoutMs,
+        `Authoritative DNS response ${domain} ${type} from ${serverIp}`,
+        () => socket.close()
+      );
 
       const responseId = readPacketId(response);
       if (responseId !== queryId) {
@@ -64,6 +129,11 @@ async function queryDnsOverTcpBatch(serverIp: string, domain: string, types: str
       }
 
       records[type] = parseDnsResponse(response, typeCode);
+
+      if (baseDelayMs > 0 && i < types.length - 1) {
+        const jitter = jitterMs > 0 ? crypto.getRandomValues(new Uint32Array(1))[0] % (jitterMs + 1) : 0;
+        await sleep(baseDelayMs + jitter);
+      }
     }
     return records;
   } finally {
@@ -81,12 +151,20 @@ async function queryDoh(env: Env, name: string, type: string): Promise<DnsJsonAn
   url.searchParams.set("cd", "1");
   url.searchParams.set("_", crypto.randomUUID());
 
-  const response = await fetch(url.toString(), {
-    headers: {
-      accept: "application/dns-json",
-      "cache-control": "no-store"
-    }
-  });
+  const dohTimeoutMs = toPositiveInt(env.DOH_TIMEOUT_MS, 5000);
+  const controller = new AbortController();
+  const response = await withTimeout(
+    fetch(url.toString(), {
+      headers: {
+        accept: "application/dns-json",
+        "cache-control": "no-store"
+      },
+      signal: controller.signal
+    }),
+    dohTimeoutMs,
+    `DoH lookup ${name}/${type}`,
+    () => controller.abort()
+  );
 
   if (!response.ok) {
     throw new Error(`DoH lookup failed for ${name}/${type}: HTTP ${response.status}`);
@@ -146,10 +224,10 @@ export async function queryAuthoritativeRecords(
   const targetTypes = types.includes("ANY") ? getAllKnownRecordTypes() : types.filter((type) => type !== "ANY");
   const failureSamples: string[] = [];
 
-  for (const nameserver of nameservers.slice(0, 3)) {
+  for (const nameserver of shuffled(nameservers).slice(0, 3)) {
     let ips: string[] = [];
     try {
-      ips = await withTimeout(resolveNameserverIps(env, nameserver), 4000, `Resolve ${nameserver}`);
+      ips = await withTimeout(resolveNameserverIps(env, nameserver), 6000, `Resolve ${nameserver}`);
     } catch (error) {
       if (failureSamples.length < 6) {
         failureSamples.push(`Nameserver ${nameserver} resolution failed: ${String(error)}`);
@@ -164,11 +242,11 @@ export async function queryAuthoritativeRecords(
       continue;
     }
 
-    for (const ip of ips.slice(0, 2)) {
+    for (const ip of shuffled(ips).slice(0, 2)) {
       try {
         const records = await withTimeout(
-          queryDnsOverTcpBatch(ip, domain, targetTypes),
-          15000,
+          queryDnsOverTcpBatch(env, ip, domain, targetTypes),
+          25000,
           `Query ${domain} via ${nameserver}`
         );
         return { records, warnings: [] };
@@ -176,6 +254,8 @@ export async function queryAuthoritativeRecords(
         if (failureSamples.length < 6) {
           failureSamples.push(`Failed ${domain} on ${nameserver} (${ip}): ${String(error)}`);
         }
+        // Brief backoff to reduce the chance we immediately trigger DNS RRL on retries.
+        await sleep(200 + (crypto.getRandomValues(new Uint32Array(1))[0] % 401));
       }
     }
   }
@@ -200,7 +280,7 @@ async function queryRecursiveRecords(env: Env, domain: string, types: string[]):
 }
 
 export async function buildSnapshot(env: Env, domain: string): Promise<{ snapshot: DomainSnapshot; warnings: string[] }> {
-  const nameservers = await withTimeout(discoverAuthoritativeNameservers(env, domain), 5000, `Discover NS for ${domain}`);
+  const nameservers = await withTimeout(discoverAuthoritativeNameservers(env, domain), 8000, `Discover NS for ${domain}`);
   if (nameservers.length === 0) {
     throw new Error(`No authoritative nameservers found for ${domain}`);
   }
@@ -238,4 +318,3 @@ export async function buildSnapshot(env: Env, domain: string): Promise<{ snapsho
 
   return { snapshot, warnings };
 }
-

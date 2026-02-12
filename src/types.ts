@@ -6,6 +6,9 @@ export interface Env {
   GLOBAL_WEBHOOK_URL?: string;
   RECURSIVE_DOH_URL?: string;
   CHECK_RECORD_TYPES?: string;
+  AUTHORITATIVE_QUERY_DELAY_MS?: string;
+  AUTHORITATIVE_PER_QUERY_TIMEOUT_MS?: string;
+  DOH_TIMEOUT_MS?: string;
 }
 
 export interface User {
