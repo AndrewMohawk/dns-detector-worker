@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildDnsQuery } from "../src/dns-protocol";
+import { buildDnsQuery, parseDnsResponse } from "../src/dns-protocol";
 import { DnsTcpFramedReader, frameDnsTcpPayload } from "../src/dns-tcp";
 import { diffSnapshots, hashSnapshot } from "../src/dns-snapshot";
 import type { DomainSnapshot } from "../src/types";
@@ -24,6 +24,18 @@ function streamFromChunks(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   });
 }
 
+function makeDnsHeader(opts: { id?: number; flags?: number; qdcount?: number; ancount?: number; nscount?: number; arcount?: number }): Uint8Array {
+  const out = new Uint8Array(12);
+  const view = new DataView(out.buffer);
+  view.setUint16(0, opts.id ?? 0x1234);
+  view.setUint16(2, opts.flags ?? 0x8000);
+  view.setUint16(4, opts.qdcount ?? 0);
+  view.setUint16(6, opts.ancount ?? 0);
+  view.setUint16(8, opts.nscount ?? 0);
+  view.setUint16(10, opts.arcount ?? 0);
+  return out;
+}
+
 test("buildDnsQuery sets RD=0 by default", () => {
   const packet = buildDnsQuery("example.com", 1, 0x1234);
   const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
@@ -36,6 +48,19 @@ test("buildDnsQuery sets RD=1 when recursionDesired=true", () => {
   const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
   const flags = view.getUint16(2);
   assert.equal(flags & 0x0100, 0x0100);
+});
+
+test("parseDnsResponse allows NOTIMP/REFUSED rcodes when configured", () => {
+  const notImpPacket = makeDnsHeader({ flags: 0x8004 });
+  const refusedPacket = makeDnsHeader({ flags: 0x8005 });
+
+  assert.deepEqual(parseDnsResponse(notImpPacket, 1, [4, 5]), []);
+  assert.deepEqual(parseDnsResponse(refusedPacket, 1, [4, 5]), []);
+});
+
+test("parseDnsResponse throws for NOTIMP when not explicitly allowed", () => {
+  const notImpPacket = makeDnsHeader({ flags: 0x8004 });
+  assert.throws(() => parseDnsResponse(notImpPacket, 1), /rcode=4/);
 });
 
 test("DnsTcpFramedReader reads two frames from a single chunk", async () => {
@@ -114,4 +139,3 @@ test("hashSnapshot is stable across record ordering and duplicates", () => {
 
   assert.equal(hashSnapshot(snapshotA), hashSnapshot(snapshotB));
 });
-

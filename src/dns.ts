@@ -7,6 +7,7 @@ import { nowIso } from "./utils";
 
 const SNAPSHOT_SCHEMA_VERSION = 3;
 const DEFAULT_RECORD_TYPES = ["ANY"];
+const DNSSEC_SOFT_FAIL_TYPES = new Set(["RRSIG", "NSEC", "NSEC3", "NSEC3PARAM", "DNSKEY", "DS", "CDS", "CDNSKEY"]);
 
 interface DnsJsonAnswer {
   data: string;
@@ -86,6 +87,34 @@ function shuffled<T>(items: T[]): T[] {
   return out;
 }
 
+function isRecoverableTcpStreamError(error: unknown): boolean {
+  const message = String(error).toLowerCase();
+  return (
+    message.includes("stream was cancelled") ||
+    message.includes("stream was canceled") ||
+    message.includes("dns tcp stream closed") ||
+    message.includes("connection reset") ||
+    message.includes("timed out")
+  );
+}
+
+function isSoftAuthoritativeRcodeFailure(type: string, error: unknown): boolean {
+  const message = String(error);
+  return message.includes("rcode=2") && DNSSEC_SOFT_FAIL_TYPES.has(type);
+}
+
+function parseDnsTypeResponse(type: string, typeCode: number, response: Uint8Array): string[] {
+  try {
+    // RCODE 4/5 means NOTIMP/REFUSED. Treat as empty for unsupported record types.
+    return parseDnsResponse(response, typeCode, [4, 5]);
+  } catch (error) {
+    if (isSoftAuthoritativeRcodeFailure(type, error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 function readPacketId(packet: Uint8Array): number {
   if (packet.length < 2) {
     throw new Error("DNS response packet too short (missing ID)");
@@ -128,7 +157,7 @@ async function queryDnsOverTcpBatch(env: Env, serverIp: string, domain: string, 
         throw new Error(`DNS transaction ID mismatch (expected ${queryId}, got ${responseId})`);
       }
 
-      records[type] = parseDnsResponse(response, typeCode);
+      records[type] = parseDnsTypeResponse(type, typeCode, response);
 
       if (baseDelayMs > 0 && i < types.length - 1) {
         const jitter = jitterMs > 0 ? crypto.getRandomValues(new Uint32Array(1))[0] % (jitterMs + 1) : 0;
@@ -141,6 +170,57 @@ async function queryDnsOverTcpBatch(env: Env, serverIp: string, domain: string, 
     reader.release();
     socket.close();
   }
+}
+
+async function queryDnsOverTcpSingle(env: Env, serverIp: string, domain: string, type: string): Promise<string[]> {
+  const perQueryTimeoutMs = toPositiveInt(env.AUTHORITATIVE_PER_QUERY_TIMEOUT_MS, 4000);
+  const socket: TcpSocket = connect({
+    hostname: serverIp,
+    port: 53
+  });
+  const reader = new DnsTcpFramedReader(socket.readable);
+  const writer = socket.writable.getWriter();
+
+  try {
+    const typeCode = getTypeCode(type);
+    const queryId = crypto.getRandomValues(new Uint16Array(1))[0];
+    const dnsPayload = buildDnsQuery(domain, typeCode, queryId, { recursionDesired: false });
+    await writer.write(frameDnsTcpPayload(dnsPayload));
+
+    const response = await withTimeout(
+      reader.readFrame(),
+      perQueryTimeoutMs,
+      `Authoritative DNS response ${domain} ${type} from ${serverIp}`,
+      () => socket.close()
+    );
+    const responseId = readPacketId(response);
+    if (responseId !== queryId) {
+      throw new Error(`DNS transaction ID mismatch (expected ${queryId}, got ${responseId})`);
+    }
+
+    return parseDnsTypeResponse(type, typeCode, response);
+  } finally {
+    writer.releaseLock();
+    reader.release();
+    socket.close();
+  }
+}
+
+async function queryDnsOverTcpPerType(env: Env, serverIp: string, domain: string, types: string[]): Promise<Record<string, string[]>> {
+  const baseDelayMs = toPositiveInt(env.AUTHORITATIVE_QUERY_DELAY_MS, 50);
+  const jitterMs = Math.floor(baseDelayMs / 2);
+  const records: Record<string, string[]> = {};
+
+  for (let i = 0; i < types.length; i += 1) {
+    const type = types[i];
+    records[type] = await queryDnsOverTcpSingle(env, serverIp, domain, type);
+    if (baseDelayMs > 0 && i < types.length - 1) {
+      const jitter = jitterMs > 0 ? crypto.getRandomValues(new Uint32Array(1))[0] % (jitterMs + 1) : 0;
+      await sleep(baseDelayMs + jitter);
+    }
+  }
+
+  return records;
 }
 
 async function queryDoh(env: Env, name: string, type: string): Promise<DnsJsonAnswer[]> {
@@ -172,6 +252,11 @@ async function queryDoh(env: Env, name: string, type: string): Promise<DnsJsonAn
 
   const payload = (await response.json()) as DnsJsonResponse;
   if (payload.Status === 4 || payload.Status === 5) {
+    return [];
+  }
+  if (payload.Status === 2 && DNSSEC_SOFT_FAIL_TYPES.has(type)) {
+    // Some recursive resolvers SERVFAIL these DNSSEC-focused types intermittently.
+    // Treat as empty so fallback remains usable.
     return [];
   }
   if (payload.Status !== 0 && payload.Status !== 3) {
@@ -223,6 +308,7 @@ export async function queryAuthoritativeRecords(
 ): Promise<{ records: Record<string, string[]>; warnings: string[] }> {
   const targetTypes = types.includes("ANY") ? getAllKnownRecordTypes() : types.filter((type) => type !== "ANY");
   const failureSamples: string[] = [];
+  const warnings: string[] = [];
 
   for (const nameserver of shuffled(nameservers).slice(0, 3)) {
     let ips: string[] = [];
@@ -249,10 +335,30 @@ export async function queryAuthoritativeRecords(
           25000,
           `Query ${domain} via ${nameserver}`
         );
-        return { records, warnings: [] };
-      } catch (error) {
+        return { records, warnings };
+      } catch (batchError) {
+        if (isRecoverableTcpStreamError(batchError)) {
+          try {
+            const records = await withTimeout(
+              queryDnsOverTcpPerType(env, ip, domain, targetTypes),
+              45000,
+              `Retry per-type query ${domain} via ${nameserver}`
+            );
+            warnings.push(`Authoritative stream was unstable on ${nameserver} (${ip}); per-type retry succeeded.`);
+            return { records, warnings };
+          } catch (singleError) {
+            if (failureSamples.length < 6) {
+              failureSamples.push(
+                `Failed ${domain} on ${nameserver} (${ip}) batch=${String(batchError)} per-type=${String(singleError)}`
+              );
+            }
+            await sleep(200 + (crypto.getRandomValues(new Uint32Array(1))[0] % 401));
+            continue;
+          }
+        }
+
         if (failureSamples.length < 6) {
-          failureSamples.push(`Failed ${domain} on ${nameserver} (${ip}): ${String(error)}`);
+          failureSamples.push(`Failed ${domain} on ${nameserver} (${ip}): ${String(batchError)}`);
         }
         // Brief backoff to reduce the chance we immediately trigger DNS RRL on retries.
         await sleep(200 + (crypto.getRandomValues(new Uint32Array(1))[0] % 401));
