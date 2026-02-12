@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import readline from "node:readline";
+import readline from "node:readline/promises";
 import { spawn } from "node:child_process";
 
 const ROOT = process.cwd();
@@ -79,12 +79,6 @@ function runCommand(cmd, args, options = {}) {
   });
 }
 
-function askQuestion(rl, promptText) {
-  return new Promise((resolve) => {
-    rl.question(promptText, (answer) => resolve(answer));
-  });
-}
-
 async function questionHidden(promptText) {
   if (process.platform !== "win32") {
     const escapedPrompt = promptText.replace(/'/g, "'\\''");
@@ -102,7 +96,7 @@ async function questionHidden(promptText) {
     output: process.stdout
   });
   try {
-    return await askQuestion(rl, promptText);
+    return await rl.question(promptText);
   } finally {
     rl.close();
   }
@@ -244,7 +238,7 @@ function parseWorkersUrl(output) {
 async function askYesNo(rl, promptText, defaultYes) {
   while (true) {
     const suffix = defaultYes ? "[Y/n]" : "[y/N]";
-    const answer = (await askQuestion(rl, `${promptText} ${suffix}: `)).trim().toLowerCase();
+    const answer = (await rl.question(`${promptText} ${suffix}: `)).trim().toLowerCase();
     if (!answer) {
       return defaultYes;
     }
@@ -314,7 +308,7 @@ async function main() {
     output: process.stdout
   });
 
-  const workerNameInput = (await askQuestion(rl, `Worker name [${currentWorkerName}]: `)).trim() || currentWorkerName;
+  const workerNameInput = (await rl.question(`Worker name [${currentWorkerName}]: `)).trim() || currentWorkerName;
   const workerName = normalizeWorkerName(workerNameInput);
 
   let reuseExistingDb = false;
@@ -330,7 +324,7 @@ async function main() {
   const randomSuffix = Math.random().toString(36).slice(2, 8);
   const suggestedDb = `${currentDbName}_${randomSuffix}`.slice(0, 64);
   const dbPromptDefault = reuseExistingDb ? currentDbName : suggestedDb;
-  const dbNameInput = (await askQuestion(rl, `D1 database name [${dbPromptDefault}]: `)).trim() || dbPromptDefault;
+  const dbNameInput = (await rl.question(`D1 database name [${dbPromptDefault}]: `)).trim() || dbPromptDefault;
   const dbName = normalizeDbName(dbNameInput);
 
   const usingExistingDeploymentDefaults = hasExistingDbConfig && reuseExistingDb && dbName === currentDbName && !resetExistingData;
@@ -354,10 +348,10 @@ async function main() {
       input: process.stdin,
       output: process.stdout
     });
-    const domainsCsv = await askQuestion(rlSeed, "Initial domains (comma-separated, optional): ");
+    const domainsCsv = await rlSeed.question("Initial domains (comma-separated, optional): ");
     domains = parseCsvDomains(domainsCsv);
-    slackWebhook = (await askQuestion(rlSeed, "Global Slack webhook (optional): ")).trim();
-    genericWebhook = (await askQuestion(rlSeed, "Global webhook URL (optional): ")).trim();
+    slackWebhook = (await rlSeed.question("Global Slack webhook (optional): ")).trim();
+    genericWebhook = (await rlSeed.question("Global webhook URL (optional): ")).trim();
     rlSeed.close();
   }
 

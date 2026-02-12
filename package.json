@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "node scripts/deploy.mjs",
+    "deploy": "bash -lc 'if [ -s \"$NVM_DIR/nvm.sh\" ]; then . \"$NVM_DIR/nvm.sh\"; elif [ -s \"$HOME/.nvm/nvm.sh\" ]; then . \"$HOME/.nvm/nvm.sh\"; else echo \"nvm not found (install nvm or run with Node 25)\"; exit 1; fi; nvm install 25; nvm use 25; node scripts/deploy.mjs'",
     "deploy:raw": "wrangler deploy",
     "db:migrate": "node scripts/d1-migrate.mjs --local",
     "db:migrate:remote": "node scripts/d1-migrate.mjs --remote",
