@@ -10,6 +10,8 @@ interface DashboardData {
   chartValues: number[];
   globalSlackWebhook: string;
   globalWebhookUrl: string;
+  recordTypeOptions: string[];
+  selectedRecordTypes: string[];
 }
 
 function layout(title: string, body: string, opts?: { extraHead?: string; extraBody?: string }): string {
@@ -244,6 +246,31 @@ function layout(title: string, body: string, opts?: { extraHead?: string; extraB
         color: var(--muted);
         font-size: 12px;
         margin-bottom: 5px;
+      }
+
+      .checkbox-grid {
+        margin-top: 8px;
+        display: grid;
+        gap: 8px;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+
+      .checkbox-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--ink);
+      }
+
+      .checkbox-item input {
+        accent-color: var(--accent);
+      }
+
+      .checkbox-hint {
+        margin-top: 6px;
+        color: var(--muted);
+        font-size: 12px;
       }
 
       input[type="text"],
@@ -514,6 +541,10 @@ function layout(title: string, body: string, opts?: { extraHead?: string; extraB
           grid-template-columns: 1fr;
         }
 
+        .checkbox-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
         .domain-grid {
           grid-template-columns: 1fr;
         }
@@ -538,6 +569,10 @@ function layout(title: string, body: string, opts?: { extraHead?: string; extraB
 
       @media (max-width: 560px) {
         .stats {
+          grid-template-columns: 1fr;
+        }
+
+        .checkbox-grid {
           grid-template-columns: 1fr;
         }
       }
@@ -739,6 +774,13 @@ export function renderDashboard(data: DashboardData): string {
   const failingDomains = data.domains.filter((domain) => Boolean(domain.last_error)).length;
   const totalChangesWindow = data.chartValues.reduce((sum, value) => sum + value, 0);
   const latestChangeAt = data.changes.length > 0 ? formatDate(data.changes[0].changed_at) : "No changes captured yet";
+  const selectedSet = new Set(data.selectedRecordTypes.map((type) => type.toUpperCase()));
+  const recordTypeChecks = data.recordTypeOptions
+    .map((type) => {
+      const checked = selectedSet.has(type.toUpperCase()) ? "checked" : "";
+      return `<label class="checkbox-item"><input type="checkbox" name="record_types" value="${escapeHtml(type)}" ${checked} />${escapeHtml(type)}</label>`;
+    })
+    .join("");
 
   const changes = data.changes.map(renderChange).join("\n");
   const domainCards = data.domains.map(renderDomainCard).join("\n");
@@ -813,8 +855,13 @@ export function renderDashboard(data: DashboardData): string {
             <div class="field-meta">Global webhook URL</div>
             <input type="url" name="global_webhook_url" value="${escapeHtml(data.globalWebhookUrl)}" placeholder="https://example.com/webhook" />
           </label>
+          <label class="field-label">
+            <div class="field-meta">Record types to monitor</div>
+            <div class="checkbox-grid">${recordTypeChecks}</div>
+            <div class="checkbox-hint">HTTPS is off by default because it changes frequently.</div>
+          </label>
           <div class="form-actions">
-            <button type="submit">Save Alert Settings</button>
+            <button type="submit">Save Settings</button>
           </div>
         </form>
       </article>

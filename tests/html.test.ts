@@ -53,7 +53,9 @@ test("dashboard renders chart.js and key domain actions", () => {
     chartLabels: ["2026-02-10", "2026-02-11"],
     chartValues: [0, 2],
     globalSlackWebhook: "",
-    globalWebhookUrl: ""
+    globalWebhookUrl: "",
+    recordTypeOptions: ["A", "AAAA", "NS", "HTTPS"],
+    selectedRecordTypes: ["A", "NS"]
   });
 
   assert.match(html, /cdn\.jsdelivr\.net\/npm\/chart\.js/);
@@ -76,6 +78,8 @@ test("dashboard escapes user-controlled values", () => {
     chartValues: [1],
     globalSlackWebhook: "",
     globalWebhookUrl: "",
+    recordTypeOptions: ["A", "AAAA", "NS", "HTTPS"],
+    selectedRecordTypes: ["A", "NS"],
     message: '<script>alert("message")</script>'
   });
 

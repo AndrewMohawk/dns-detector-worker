@@ -6,7 +6,7 @@ import type { DomainSnapshot, Env } from "./types";
 import { nowIso } from "./utils";
 
 const SNAPSHOT_SCHEMA_VERSION = 3;
-const DEFAULT_RECORD_TYPES = ["ANY"];
+const DEFAULT_RECORD_TYPES = getAllKnownRecordTypes().filter((type) => type !== "HTTPS");
 const DNSSEC_SOFT_FAIL_TYPES = new Set(["RRSIG", "NSEC", "NSEC3", "NSEC3PARAM", "DNSKEY", "DS", "CDS", "CDNSKEY"]);
 
 interface DnsJsonAnswer {
@@ -283,21 +283,39 @@ async function resolveNameserverIps(env: Env, nameserver: string): Promise<strin
   return Array.from(new Set(ips));
 }
 
-export function getRecordTypes(env: Env): string[] {
-  const configured = env.CHECK_RECORD_TYPES
-    ?.split(",")
+function parseRecordTypesCsv(value?: string | null): string[] | null {
+  if (!value) {
+    return null;
+  }
+  const configured = value
+    .split(",")
     .map((v) => v.trim().toUpperCase())
     .filter(Boolean);
-
-  if (configured && configured.some((type) => type === "ANY" || type === "ALL")) {
+  if (configured.length === 0) {
+    return null;
+  }
+  if (configured.some((type) => type === "ANY" || type === "ALL")) {
     return ["ANY"];
   }
+  const filtered = configured.filter((type) => DNS_TYPE_TO_CODE[type]);
+  return filtered.length > 0 ? filtered : null;
+}
 
-  const source = configured && configured.length > 0 ? configured : DEFAULT_RECORD_TYPES;
-  if (source.some((type) => type === "ANY" || type === "ALL")) {
-    return ["ANY"];
+export function getRecordTypes(env: Env, overrideCsv?: string | null): string[] {
+  const override = parseRecordTypesCsv(overrideCsv);
+  if (override && override.length > 0) {
+    return override;
   }
-  return source.filter((type) => DNS_TYPE_TO_CODE[type]);
+
+  const fromEnv = parseRecordTypesCsv(env.CHECK_RECORD_TYPES);
+  if (fromEnv && fromEnv.length > 0) {
+    if (fromEnv.length === 1 && fromEnv[0] === "ANY") {
+      return DEFAULT_RECORD_TYPES;
+    }
+    return fromEnv;
+  }
+
+  return DEFAULT_RECORD_TYPES;
 }
 
 export async function queryAuthoritativeRecords(
@@ -385,13 +403,17 @@ async function queryRecursiveRecords(env: Env, domain: string, types: string[]):
   return { records, warnings: [] };
 }
 
-export async function buildSnapshot(env: Env, domain: string): Promise<{ snapshot: DomainSnapshot; warnings: string[] }> {
+export async function buildSnapshot(
+  env: Env,
+  domain: string,
+  recordTypesOverride?: string | null
+): Promise<{ snapshot: DomainSnapshot; warnings: string[] }> {
   const nameservers = await withTimeout(discoverAuthoritativeNameservers(env, domain), 8000, `Discover NS for ${domain}`);
   if (nameservers.length === 0) {
     throw new Error(`No authoritative nameservers found for ${domain}`);
   }
 
-  const types = getRecordTypes(env);
+  const types = getRecordTypes(env, recordTypesOverride);
   const warnings: string[] = [];
   let records: Record<string, string[]>;
 

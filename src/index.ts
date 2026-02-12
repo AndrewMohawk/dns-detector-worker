@@ -9,7 +9,8 @@ import {
   verifyLogin
 } from "./auth";
 import { dispatchAlerts } from "./alerts";
-import { buildSnapshot, diffSnapshots, hashSnapshot, summarizeDiff } from "./dns";
+import { buildSnapshot, diffSnapshots, getRecordTypes, hashSnapshot, summarizeDiff } from "./dns";
+import { getAllKnownRecordTypes } from "./dns-protocol";
 import { renderDashboard, renderLoginPage, renderSetupPage } from "./html";
 import {
   addDomain,
@@ -79,12 +80,13 @@ function parseSnapshot(value: string | null): DomainSnapshot | null {
 
 async function monitorSingleDomain(
   env: Env,
-  domainConfig: DomainConfig
+  domainConfig: DomainConfig,
+  recordTypesOverride?: string | null
 ): Promise<{ changed: boolean; warningCount: number; warnings: string[]; error?: string }> {
   const previousSnapshot = parseSnapshot(domainConfig.last_snapshot_json);
 
   try {
-    const { snapshot, warnings } = await buildSnapshot(env, domainConfig.domain);
+    const { snapshot, warnings } = await buildSnapshot(env, domainConfig.domain, recordTypesOverride);
     const snapshotCanonical = hashSnapshot(snapshot);
     const snapshotHash = await sha256Hex(snapshotCanonical);
 
@@ -225,12 +227,14 @@ async function runAllMonitors(env: Env): Promise<void> {
     return;
   }
 
+  const recordTypesSetting = await getSetting(env, "check_record_types");
+
   const cursorRaw = await getSetting(env, "monitor_cursor");
   const parsed = cursorRaw ? Number.parseInt(cursorRaw, 10) : 0;
   const safeCursor = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   const index = safeCursor % domains.length;
 
-  await monitorSingleDomain(env, domains[index]);
+  await monitorSingleDomain(env, domains[index], recordTypesSetting);
   await upsertSetting(env, "monitor_cursor", String((index + 1) % domains.length));
 }
 
@@ -274,6 +278,10 @@ async function renderHome(request: Request, env: Env): Promise<Response> {
     getSetting(env, "global_webhook_url")
   ]);
 
+  const recordTypesSetting = await getSetting(env, "check_record_types");
+  const recordTypeOptions = getAllKnownRecordTypes();
+  const selectedRecordTypes = getRecordTypes(env, recordTypesSetting);
+
   return htmlResponse(
     renderDashboard({
       domains,
@@ -283,7 +291,9 @@ async function renderHome(request: Request, env: Env): Promise<Response> {
       chartLabels: chart.labels,
       chartValues: chart.values,
       globalSlackWebhook: globalSlackWebhook || "",
-      globalWebhookUrl: globalWebhookUrl || ""
+      globalWebhookUrl: globalWebhookUrl || "",
+      recordTypeOptions,
+      selectedRecordTypes
     })
   );
 }
@@ -434,7 +444,8 @@ async function handleManualCheck(request: Request, env: Env, domainId: number): 
     return redirect("/", { error: "Domain not found" });
   }
 
-  const result = await monitorSingleDomain(env, domain);
+  const recordTypesSetting = await getSetting(env, "check_record_types");
+  const result = await monitorSingleDomain(env, domain, recordTypesSetting);
   if (result.error) {
     return redirect("/", { error: `Check failed for ${domain.domain}: ${result.error}` });
   }
@@ -460,11 +471,18 @@ async function handleUpdateSettings(request: Request, env: Env): Promise<Respons
   const formData = await request.formData();
   const globalSlackWebhook = String(formData.get("global_slack_webhook") || "").trim();
   const globalWebhookUrl = String(formData.get("global_webhook_url") || "").trim();
+  const selectedTypes = formData.getAll("record_types").map((value) => String(value).trim().toUpperCase()).filter(Boolean);
+  const allowedTypes = new Set(getAllKnownRecordTypes());
+  const filteredTypes = selectedTypes.filter((type) => allowedTypes.has(type));
 
   await upsertSetting(env, "global_slack_webhook", globalSlackWebhook);
   await upsertSetting(env, "global_webhook_url", globalWebhookUrl);
+  if (filteredTypes.length === 0) {
+    return redirect("/", { error: "Select at least one DNS record type to monitor." });
+  }
+  await upsertSetting(env, "check_record_types", filteredTypes.join(","));
 
-  return redirect("/", { message: "Global alert settings saved" });
+  return redirect("/", { message: "Global settings saved" });
 }
 
 export default {
