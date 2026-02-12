@@ -24,9 +24,10 @@ function step(title) {
 }
 
 async function resolveWranglerCommand() {
+  const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
   return {
-    cmd: process.execPath,
-    prefixArgs: [WRANGLER_BIN_PATH]
+    cmd: npxCmd,
+    prefixArgs: ["-y", "node@20", WRANGLER_BIN_PATH]
   };
 }
 
