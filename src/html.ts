@@ -785,6 +785,41 @@ export function renderDashboard(data: DashboardData): string {
   const changes = data.changes.map(renderChange).join("\n");
   const domainCards = data.domains.map(renderDomainCard).join("\n");
   const chartData = JSON.stringify({ labels: data.chartLabels, values: data.chartValues }).replace(/</g, "\\u003c");
+  const webhookExamplePayload = JSON.stringify(
+    {
+      version: "2026-02-12",
+      source: "dnsdetector",
+      eventType: "dns_change",
+      domain: "example.com",
+      at: "2026-02-12T00:00:00.000Z",
+      summary: "NS changed; changed types: A, TXT",
+      changes: [
+        {
+          type: "A",
+          before: ["203.0.113.10"],
+          after: ["203.0.113.10", "203.0.113.11"],
+          added: ["203.0.113.11"],
+          removed: []
+        },
+        {
+          type: "TXT",
+          before: ["v=spf1 include:_spf.old.example ~all"],
+          after: ["v=spf1 include:_spf.new.example ~all"],
+          added: ["v=spf1 include:_spf.new.example ~all"],
+          removed: ["v=spf1 include:_spf.old.example ~all"]
+        }
+      ],
+      nameservers: {
+        changed: true,
+        before: ["ns1.old.example", "ns2.old.example"],
+        after: ["ns1.new.example", "ns2.new.example"],
+        added: ["ns1.new.example", "ns2.new.example"],
+        removed: ["ns1.old.example", "ns2.old.example"]
+      }
+    },
+    null,
+    2
+  );
 
   return layout(
     "DNSDetector Dashboard",
@@ -864,6 +899,11 @@ export function renderDashboard(data: DashboardData): string {
             <button type="submit">Save Settings</button>
           </div>
         </form>
+        <div style="margin-top: 10px;">
+          <div class="field-meta">Webhook JSON example</div>
+          <pre>${escapeHtml(webhookExamplePayload)}</pre>
+          <div class="checkbox-hint">dns_error events use the same envelope and include an error field.</div>
+        </div>
       </article>
 
       <article class="card col-12">
