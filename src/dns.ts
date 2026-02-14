@@ -6,7 +6,7 @@ import type { DomainSnapshot, Env } from "./types";
 import { nowIso } from "./utils";
 
 const SNAPSHOT_SCHEMA_VERSION = 3;
-const DEFAULT_RECORD_TYPES = getAllKnownRecordTypes().filter((type) => type !== "HTTPS");
+const DEFAULT_RECORD_TYPES = getAllKnownRecordTypes().filter((type) => type !== "HTTPS" && type !== "SOA");
 const DNSSEC_SOFT_FAIL_TYPES = new Set(["RRSIG", "NSEC", "NSEC3", "NSEC3PARAM", "DNSKEY", "DS", "CDS", "CDNSKEY"]);
 
 interface DnsJsonAnswer {

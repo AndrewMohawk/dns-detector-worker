@@ -65,6 +65,7 @@ test("dashboard renders chart.js and key domain actions", () => {
   assert.match(html, /\/domains\/1\/delete/);
   assert.match(html, /Webhook JSON example/);
   assert.match(html, /&quot;eventType&quot;: &quot;dns_change&quot;/);
+  assert.match(html, /HTTPS and SOA are off by default because they change frequently\./);
 });
 
 test("dashboard escapes user-controlled values", () => {

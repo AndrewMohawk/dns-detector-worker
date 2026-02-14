@@ -90,7 +90,7 @@ npm test
 - Authoritative DNS querying:
   - discovers current NS records
   - resolves NS hostnames to IPs
-- checks a broad record type set by default (A, AAAA, NS, CNAME, SOA, MX, TXT, SRV, CAA, DS, DNSSEC-related, and more)
+- checks a broad record type set by default (A, AAAA, NS, CNAME, MX, TXT, SRV, CAA, DS, DNSSEC-related, and more; SOA and HTTPS are off by default because they can churn frequently)
 - attempts direct TCP/53 queries to an authoritative NS first
 - falls back to recursive DoH when authoritative lookups fail or are incomplete
 - Detects changes and stores full before/after snapshots
@@ -137,7 +137,8 @@ Per-domain webhooks can be set in the dashboard and override/augment global sett
 
 Default:
 
-- `ANY`/`ALL` mode (expands to a broad known record-type list and stores empty arrays for missing types, instead of failing)
+- Broad known record-type list, with `SOA` and `HTTPS` excluded by default to reduce noisy churn alerts.
+- `ANY`/`ALL` mode still expands to the same default list above and stores empty arrays for missing types, instead of failing.
 
 Override with `CHECK_RECORD_TYPES`.
 

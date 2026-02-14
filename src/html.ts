@@ -893,7 +893,7 @@ export function renderDashboard(data: DashboardData): string {
           <label class="field-label">
             <div class="field-meta">Record types to monitor</div>
             <div class="checkbox-grid">${recordTypeChecks}</div>
-            <div class="checkbox-hint">HTTPS is off by default because it changes frequently.</div>
+            <div class="checkbox-hint">HTTPS and SOA are off by default because they change frequently.</div>
           </label>
           <div class="form-actions">
             <button type="submit">Save Settings</button>
