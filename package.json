@@ -15,7 +15,7 @@
     "build": "npm run typecheck"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260204.0",
+    "@cloudflare/workers-types": "^5.20260910.1",
     "tsx": "^4.21.0",
     "typescript": "^5.9.0",
     "wrangler": "^4.131.0"
